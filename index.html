@@ -121,7 +121,7 @@ h2{font-size:1.15rem;font-weight:700}
 .dot{width:10px;height:10px;border-radius:3px;flex:none}
 .dot.need{background:var(--accent)} .dot.want{background:var(--want)} .dot.goal{background:var(--warn)}
 .place{background:var(--accent);color:var(--accent-ink);border-color:transparent}.place .link{color:inherit;text-decoration:underline}.place .btn{background:var(--accent-ink);color:var(--accent);border-color:transparent}.place .bar{background:color-mix(in srgb,var(--accent-ink) 25%,transparent);border-color:transparent}.place .bar > b{background:var(--accent-ink)}
-.levels{margin-top:12px}.lv{display:grid;grid-template-columns:22px 64px minmax(0,1fr) auto;gap:8px;align-items:center;padding:5px 0}
+.levels{margin-top:12px}.lv .small{text-align:right}.lv{display:grid;grid-template-columns:22px 64px minmax(0,1fr) auto;gap:8px;align-items:center;padding:5px 0}
 .medal{width:22px;height:22px;border-radius:50%;display:grid;place-items:center;font-style:normal;font-size:13px;font-weight:700;color:#1b1b1b;border:3px solid;background:transparent}
 .medal.bronze{border-color:#C98547}.medal.silver{border-color:#B9C4CC}.medal.gold{border-color:#E9BC35}
 .got .medal.bronze,.lv-edit .bronze{background:#C98547}.got .medal.silver,.lv-edit .silver{background:#B9C4CC}.got .medal.gold,.lv-edit .gold{background:#E9BC35}
@@ -371,7 +371,11 @@ function periodFor(t){
   if (t >= end){ start = end; end = payDayFor(y, m + 2); }
   return { start, end };
 }
-const billsTotal = () => sum(S.bills, b => b.amount);
+const monthStart = m => { const x = /^(\d{4})-(\d\d)/.exec(m || ""); return x ? new Date(+x[1], +x[2] - 1, 1).getTime() : 0; };
+const monthLabel = m => monthStart(m) ? new Date(monthStart(m)).toLocaleDateString("en-ZA", { month:"long", year:"numeric" }) : "";
+// a bill with an end month is gone from that month's payday onwards
+const billOver = (b, ts) => !!b.until && periodFor(ts).start >= monthStart(b.until);
+const billsTotal = (ts = Date.now()) => sum(S.bills.filter(b => !billOver(b, ts)), b => b.amount);
 const inPeriod = (t, p) => t >= p.start && t < p.end;
 // extra money in, minus the part set aside, only counts in its own week or month
 const extraIn = p => sum((S.income || []).filter(x => inPeriod(x.ts, p)), x => x.amt - (x.saved || 0));
@@ -427,12 +431,13 @@ const spendTx = p => S.tx.filter(t => t.kind !== "goal" && t.ts >= p.start && t.
 function savedIn(p, id, pot){ return sum(S.saves.filter(s => s.ts >= p.start && s.ts < p.end && (!id || s.goal === id) && (!pot || potOf(s) === pot)), s => s.amt); }
 function potOf(s){ const g = S.goals.find(x => x.id === s.goal), pots = (g && g.pots) || []; return (pots.find(x => x.id === s.pot) || pots[0] || {}).id; }
 // how many paydays' worth of saving fit in before the goal date, counting the current one
-function monthsTo(by){
-  const end = byDate(by); if (!end) return 0;
-  let n = 1, p = periodFor(Date.now());
-  while (p.end < end && n < 600){ p = periodFor(p.end); n++; }
-  return n;
+function paydaysTo(by){
+  const end = byDate(by); if (!end) return [];
+  let p = periodFor(Date.now()); const out = [p.start];
+  while (p.end < end && out.length < 600){ p = periodFor(p.end); out.push(p.start); }
+  return out;
 }
+const monthsTo = by => paydaysTo(by).length;
 function byDate(by){ const m = /^(\d{4})-(\d\d)(?:-(\d\d))?/.exec(by || ""); return m ? new Date(+m[1], +m[2] - 1, +(m[3] || 1)).getTime() : 0; }
 const dateName = by => byDate(by) ? new Date(byDate(by)).toLocaleDateString("en-ZA", { day:"numeric", month:"long", year:"numeric" }) : "";
 // Bronze is the goal itself. Silver and Gold start at 10% and 20% more until changed; 0 means switched off.
@@ -444,32 +449,75 @@ function levelsOf(g){
 // the level the person chose, or else the next one they haven't reached
 const aimOf = g => { const L = levelsOf(g); return L.find(x => x.k === g.aim) || L.find(x => g.saved < x.amt) || L[L.length - 1] || { k:"bronze", name:"Bronze", amt:0 }; };
 const goalDone = g => g.saved >= aimOf(g).amt;
-const potTarget = (g, pot, amt = aimOf(g).amt) => pot ? amt * pot.pct / 100 : amt;
+// Someone on a fixed monthly amount has whatever that adds up to as their share; the others split the rest by percentage.
+function fixedShare(g, x, amt){
+  const n = monthsTo(g.by), done = Math.min(Math.max(0, netNow(g, x)), x.saved);
+  return Math.min(amt, x.saved + Math.max(0, done >= x.fixed - 0.5 ? x.fixed * (n - 1) : x.fixed * n - done));
+}
+const isFixed = (g, x) => x.fixed > 0 && !!byDate(g.by) && x !== g.pots[0];
+function potTarget(g, pot, amt = aimOf(g).amt){
+  if (!pot) return amt;
+  if (isFixed(g, pot)) return fixedShare(g, pot, amt);
+  const rest = Math.max(0, amt - sum(g.pots.filter(x => isFixed(g, x)), x => fixedShare(g, x, amt)));
+  const pct = sum(g.pots.filter(x => !isFixed(g, x)), x => x.pct);
+  return pct > 0 ? rest * pot.pct / pct : rest;
+}
 let crossed = "";
 const savedMsg = (g, a) => crossed ? `${crossed} reached for ${g.name}. Well done!` : money(a) + " added to " + g.name;
-// What to save each month. n = paydays' worth of saving left, counting this one; done = net saved since payday.
-// Until this month's amount is covered the figure stays put; anything saved beyond it, or taken out, changes it straight away.
-function perMonth(share, saved, net, n){
-  if (!n) return 0;
-  const togo = Math.max(0, share - saved), done = Math.min(Math.max(0, net), Math.max(0, saved)), plan = (togo + done) / n;
-  return done > 0 && done >= plan - 0.5 ? (n > 1 ? togo / (n - 1) : togo) : plan;
+// Spread an amount over the paydays left. With a "save more later" step there are two monthly amounts: one before it, one after.
+function spread(total, days, step){
+  const n = days.length; if (!n) return { now:0, later:null };
+  const early = step ? days.filter(d => d < monthStart(step.from)).length : 0, late = n - early;
+  if (!early || !late) return { now:total / n, later:null };
+  if (step.now != null){ const a = Math.min(step.now, total / early); return { now:a, later:(total - a * early) / late }; }
+  const b = (total - step.extra * late) / n;
+  return b < 0 ? { now:0, later:total / late } : { now:b, later:b + step.extra };
 }
-const netNow = (g, pot) => savedIn(periodFor(Date.now()), g.id, pot && pot.id);
-const isCovered = (g, pot) => { const net = netNow(g, pot), togo = Math.max(0, potTarget(g, pot) - (pot ? pot.saved : g.saved)); return net > 0 && net >= (togo + net) / monthsTo(g.by) - 0.5; };
+const isMine = (g, pot) => !g.pots || !pot || pot === g.pots[0];
+function netNow(g, pot){
+  if (!g.id) return 0;
+  const stored = S.goals.find(x => x.id === g.id), net = id => savedIn(periodFor(Date.now()), g.id, id);
+  return pot && stored && !stored.pots ? (pot === g.pots[0] ? net() : 0) : net(pot && pot.id);
+}
+// Until this month's amount is covered the figure stays put; anything saved beyond it, or taken out, changes it straight away.
+function planOf(g, pot, amt){
+  const days = paydaysTo(g.by), step = isMine(g, pot) && g.step && g.step.from ? g.step : null;
+  const saved = pot ? pot.saved : g.saved, togo = Math.max(0, potTarget(g, pot, amt) - saved), done = Math.min(Math.max(0, netNow(g, pot)), Math.max(0, saved));
+  let plan = spread(togo + done, days, step);
+  const covered = days.length > 0 && done > 0 && done >= plan.now - 0.5;
+  if (covered) plan = days.length > 1 ? spread(togo, days.slice(1), step) : { now:togo, later:null };
+  return { ...plan, covered };
+}
+const isCovered = (g, pot) => planOf(g, pot).covered;
 function goalNeeds(g, pot, amt){
   if (!g.by || (!amt && goalDone(g))) return 0;
-  if (!pot && g.pots) return sum(g.pots, x => Math.ceil(goalNeeds(g, x, amt)));
-  return perMonth(potTarget(g, pot, amt), pot ? pot.saved : g.saved, netNow(g, pot), monthsTo(g.by));
+  if (!pot && g.pots) return sum(g.pots, x => Math.ceil(r2(goalNeeds(g, x, amt))));
+  return planOf(g, pot, amt).now;
 }
-// the monthly amount if `delta` were added (or, when negative, taken out)
-function needAfter(g, pot, delta){ return Math.ceil(perMonth(potTarget(g, pot), (pot ? pot.saved : g.saved) + delta, netNow(g, pot) + delta, monthsTo(g.by))); }
+// the monthly amount once the "save more later" step kicks in, or null when there is no change ahead
+function goalLater(g, pot, amt){
+  if (!g.by || !g.step || !g.step.from || (!amt && goalDone(g))) return null;
+  if (!pot && g.pots){ const mine = goalLater(g, g.pots[0], amt); return mine == null ? null : Math.ceil(r2(mine)) + sum(g.pots.slice(1), x => Math.ceil(r2(goalNeeds(g, x, amt)))); }
+  return isMine(g, pot) ? planOf(g, pot, amt).later : null;
+}
 const hasPlan = g => !!g.by && byDate(g.by) > Date.now();
 const potById = (g, id) => g.pots ? g.pots.find(x => x.id === id) || g.pots[0] : null;
+const upR = n => money(Math.ceil(r2(n)));
+// what adding `delta` (or taking it out, when negative) does to everyone's monthly amount
 function needHint(g, pot, delta){
   if (!hasPlan(g) || !delta) return "";
-  const was = Math.ceil(goalNeeds(g, pot)), now = needAfter(g, pot, delta), who = pot ? esc(pot.name) + ": " : "";
-  if (was === now) return `<div class="hint">${who}still <b>${money(now)}</b> a month, because this counts towards this month's amount.</div>`;
-  return `<div class="hint">${who}<b>${money(was)}</b> a month becomes <b>${money(now)}</b>.</div>`;
+  const all = g.pots || [null], read = () => all.map(x => [Math.ceil(r2(goalNeeds(g, x))), Math.ceil(r2(goalLater(g, x) || 0))]);
+  const was = read(), keep = [g.saved, pot && pot.saved], temp = { id:"temp", goal:g.id, amt:delta, ts:Date.now(), ...(pot ? { pot:pot.id } : {}) };
+  let now;
+  try { g.saved += delta; if (pot) pot.saved += delta; S.saves.push(temp); now = read(); }
+  finally { g.saved = keep[0]; if (pot) pot.saved = keep[1]; S.saves = S.saves.filter(x => x !== temp); }
+  const lines = [];
+  all.forEach((x, i) => {
+    const who = x ? esc(x.name) + ": " : "";
+    if (was[i][0] !== now[i][0]) lines.push(`${who}<b>${money(was[i][0])}</b> a month becomes <b>${money(now[i][0])}</b>.`);
+    if (was[i][1] !== now[i][1] && now[i][1]) lines.push(`${who}<b>${money(was[i][1])}</b> from ${monthLabel(g.step.from)} becomes <b>${money(now[i][1])}</b>.`);
+  });
+  return `<div class="hint">${lines.length ? lines.join("<br>") : "The monthly amounts stay the same, because this counts towards this month's amount."}</div>`;
 }
 // once a level is chosen, the monthly savings in the budget follow the goals until the person types their own amount
 function syncSavings(chosen){
@@ -480,7 +528,7 @@ function syncSavings(chosen){
   if (chosen || S.paySav[start] == null) S.paySav[start] = S.settings.savingsTarget;
 }
 const savAt = ts => (S.paySav || {})[periodFor(ts).start] ?? S.settings.savingsTarget;
-const myNeed = () => Math.ceil(sum(S.goals, g => goalNeeds(g, g.pots && g.pots[0])));
+const myNeed = () => Math.ceil(r2(sum(S.goals, g => goalNeeds(g, g.pots && g.pots[0]))));
 function addSaving(g, amt, fromSpending, ts = Date.now(), potId){
   const id = uid(), pot = g.pots && (g.pots.find(x => x.id === potId) || g.pots[0]);
   const had = g.saved;
@@ -513,20 +561,23 @@ function goalBody(g, full){
   const month = pot => {
     const note = thisMonth(pot);
     if (potTarget(g, pot) - (pot ? pot.saved : g.saved) <= 0) return left > 0 ? "Share done for " + aim.name : "Done";
-    return hasPlan(g) && left > 0 ? `<b>${money(Math.ceil(goalNeeds(g, pot)))}</b> a month${note ? ". " + note : ""}` : note;
+    return hasPlan(g) && left > 0 ? `<b>${upR(goalNeeds(g, pot))}</b> a month${goalLater(g, pot) != null ? `, then <b>${upR(goalLater(g, pot))}</b> from ${monthLabel(g.step.from)}` : ""}${note ? ". " + note : ""}` : note;
   };
   // one person's part of every level, with what they'd save each month to reach it
+  const later = (x, amt) => { const v = goalLater(g, x, amt); return v != null && Math.ceil(r2(v)) !== Math.ceil(r2(goalNeeds(g, x, amt))) ? `<br>then ${upR(v)}` : ""; };
   const shareLevels = x => {
     const note = thisMonth(x);
-    return `<div class="levels" style="margin-top:8px">${L.map(l => { const amt = potTarget(g, x, l.amt), got = x.saved >= amt - 0.005; return `<div class="lv ${got ? "got" : ""}"><i class="medal ${l.k}" aria-hidden="true">${got ? "✓" : ""}</i><span>${l.name}</span><span class="num">${money(amt)}</span><span class="small">${got ? "Share saved" : g.by && !late ? money(Math.ceil(goalNeeds(g, x, l.amt))) + " a month" : ""}</span></div>`; }).join("")}</div>${note ? `<div class="small" style="margin-top:4px">${note}</div>` : ""}`;
+    if (isFixed(g, x)) return `<div class="small" style="margin-top:6px">Fixed at <b>${money(x.fixed)}</b> a month${note ? ". " + note : ""}</div>`;
+    return `<div class="levels" style="margin-top:8px">${L.map(l => { const amt = potTarget(g, x, l.amt), got = x.saved >= amt - 0.005; return `<div class="lv ${got ? "got" : ""}"><i class="medal ${l.k}" aria-hidden="true">${got ? "✓" : ""}</i><span>${l.name}</span><span class="num">${money(amt)}</span><span class="small">${got ? "Share saved" : g.by && !late ? upR(goalNeeds(g, x, l.amt)) + " a month" + later(x, l.amt) : ""}</span></div>`; }).join("")}</div>${note ? `<div class="small" style="margin-top:4px">${note}</div>` : ""}`;
   };
   const when = left <= 0 ? aim.k === L[L.length - 1].k ? `<b>You reached ${aim.name}, your top level.</b>` : `<b>You reached ${aim.name}, the level you were aiming for.</b> Pick a higher one to keep going.` : `${money(left)} to go for ${aim.name}${g.by ? late ? `. The goal date, ${dateName(g.by)}, has passed.` : ` by ${dateName(g.by)}` : ". Add a goal date to see what to save each month."}`;
   return `<div><span class="num" style="font-size:1.7rem;font-weight:700">${money(g.saved)}</span> <span class="small">of ${money(aim.amt)}</span></div>
     <div class="bar" style="height:12px"><b style="width:${pct}%"></b>${L.slice(0, -1).map(x => `<span class="lv-tick" style="left:${(x.amt / top * 100).toFixed(1)}%"></span>`).join("")}</div>
     <p class="small" style="margin:8px 0 0">${when}</p>
-    ${left > 0 && g.by && !late ? `<p style="margin:4px 0 0">${g.pots ? `Save <b>${money(goalNeeds(g))}</b> a month together` : "Save " + month()}</p>` : ""}
+    ${left > 0 && g.by && !late ? `<p style="margin:4px 0 0">${g.pots ? `Save <b>${money(goalNeeds(g))}</b> a month together${goalLater(g) != null ? `, then <b>${money(goalLater(g))}</b>` : ""}` : "Save " + month()}</p>` : ""}
+    ${left > 0 && hasPlan(g) && goalLater(g, g.pots && g.pots[0]) != null ? `<p class="small" style="margin:4px 0 0">The higher amounts start on ${monthLabel(g.step.from)}'s payday${g.step.note ? ": " + esc(g.step.note) : ""}.</p>` : ""}
     ${full && L.length > 1 ? `<div style="margin-top:14px"><div class="small" style="font-weight:600;margin-bottom:6px">I'm aiming for</div><div class="aims">${L.map(x => `<button data-aim="${x.k}" data-goal-id="${g.id}" aria-pressed="${aim.k === x.k}"><i class="medal ${x.k}" aria-hidden="true"></i>${x.name}</button>`).join("")}</div></div>` : ""}
-    ${L.length > 1 ? `<div class="levels">${L.map(x => { const got = g.saved >= x.amt; return `<div class="lv ${got ? "got" : ""}"><i class="medal ${x.k}" aria-hidden="true">${got ? "✓" : ""}</i><b>${x.name}</b><span class="num">${money(x.amt)}</span><span class="small">${got ? "Reached" : g.by && !late ? money(Math.ceil(goalNeeds(g, null, x.amt))) + " a month" : ""}</span></div>`; }).join("")}</div>` : ""}
+    ${L.length > 1 ? `<div class="levels">${L.map(x => { const got = g.saved >= x.amt; return `<div class="lv ${got ? "got" : ""}"><i class="medal ${x.k}" aria-hidden="true">${got ? "✓" : ""}</i><b>${x.name}</b><span class="num">${money(x.amt)}</span><span class="small">${got ? "Reached" : g.by && !late ? upR(goalNeeds(g, null, x.amt)) + " a month" + later(null, x.amt) : ""}</span></div>`; }).join("")}</div>` : ""}
     ${g.pots ? `<div style="margin-top:12px">${g.pots.map(x => `<div style="padding:10px 0;border-top:1px solid color-mix(in srgb,currentColor 22%,transparent)">
       <div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap"><b style="overflow-wrap:anywhere">${esc(x.name)}</b><span class="num small">${money(x.saved)} of ${money(potTarget(g, x))}</span></div>
       <div class="bar"><b style="width:${potTarget(g, x) > 0 ? Math.min(100, x.saved / potTarget(g, x) * 100) : 0}%"></b></div>
@@ -565,6 +616,14 @@ function goalFields(g, by){
     <label style="display:flex;gap:10px;align-items:center;margin-bottom:12px;min-height:44px"><input type="checkbox" id="gf-split" style="width:20px;height:20px;flex:none" ${g && g.pots ? "checked" : ""}><span>Split this goal between people or accounts</span></label>
     <label class="field" id="gf-one"><span>Saved already</span><input class="input num" id="gf-saved" inputmode="decimal" placeholder="0" value="${g ? g.saved : ""}"></label>
     <div id="gf-pots" hidden></div>
+    <label style="display:flex;gap:10px;align-items:center;margin-bottom:12px;min-height:44px"><input type="checkbox" id="gf-more" style="width:20px;height:20px;flex:none" ${g && g.step ? "checked" : ""}><span>I'll be able to save more later</span></label>
+    <div id="gf-step" style="display:none">
+      <label class="field"><span>What changes? (optional)</span><input class="input" id="gs-note" placeholder="e.g. Car paid off" value="${esc(g && g.step ? g.step.note : "")}"></label>
+      <label class="field"><span>First payday with more to save</span><input class="input" type="month" id="gs-from" value="${esc(g && g.step ? g.step.from : "")}"></label>
+      ${S.bills.length ? `<label class="field"><span>Does one of my bills end then?</span><select class="input" id="gs-bill"><option value="">No</option>${S.bills.map(b => `<option value="${b.id}" ${g && g.step && g.step.bill === b.id ? "selected" : ""}>${esc(b.name)}, ${money(b.amount)}</option>`).join("")}</select></label>` : ""}
+      <label class="field"><span>Extra I can save each month from then</span><input class="input num" id="gs-extra" inputmode="decimal" placeholder="0" value="${g && g.step && g.step.extra ? g.step.extra : ""}"></label>
+      <label class="field"><span>Or choose what I save until then</span><input class="input num" id="gs-now" inputmode="decimal" placeholder="Let Steady work it out" value="${g && g.step && g.step.now != null ? g.step.now : ""}"></label>
+    </div>
     <div class="field" style="margin-bottom:6px"><span>Levels</span></div>
     <div class="lv-edit"><i class="medal bronze" aria-hidden="true"></i><b>Bronze</b><span class="num" id="gf-bronze"></span></div>
     ${[["silver","Silver"],["gold","Gold"]].map(([k, n]) => `<div class="lv-edit"><i class="medal ${k}" aria-hidden="true"></i><label for="gf-${k}"><b>${n}</b></label><input class="input num" id="gf-${k}" inputmode="decimal" placeholder="Off" value="${g && g.levels && g.levels[k] ? g.levels[k] : ""}"></div>`).join("")}
@@ -577,14 +636,25 @@ function mountGoalFields(sh, g, target, save){
   const own = { silver:!!(g && g.levels && g.levels.silver != null), gold:!!(g && g.levels && g.levels.gold != null) };
   ["silver","gold"].forEach(k => $$("#gf-" + k).addEventListener("input", () => { own[k] = true; }));
   const levels = () => ({ silver:own.silver ? num($$("#gf-silver").value) : null, gold:own.gold ? num($$("#gf-gold").value) : null });
+  const readStep = () => {
+    const now = $$("#gs-now").value.trim(), bill = $$("#gs-bill");
+    return { from:$$("#gs-from").value, extra:Math.max(0, num($$("#gs-extra").value)), now:now === "" ? null : Math.max(0, num(now)), note:$$("#gs-note").value.trim(), bill:bill ? bill.value : "" };
+  };
+  if ($$("#gs-bill")) $$("#gs-bill").addEventListener("change", e => {
+    const b = S.bills.find(x => x.id === e.target.value); if (!b) return paint();
+    if (!num($$("#gs-extra").value)) $$("#gs-extra").value = b.amount;
+    if (!$$("#gs-note").value.trim()) $$("#gs-note").value = b.name + " paid off";
+    paint();
+  });
   const even = () => pots.forEach((x, i) => { x.pct = Math.floor(100 / pots.length) + (i < 100 % pots.length ? 1 : 0); });
   const draw = () => {
     box.hidden = !split.checked; $$("#gf-one").hidden = split.checked;
     if (split.checked) box.innerHTML = `<p class="muted small" style="margin:0 0 10px">Put yourself first. Only the first share uses your own budget and spending money.</p>${pots.map((x, i) => `<div style="padding:12px 0 0;border-top:1px solid var(--line)">
       <div style="display:grid;grid-template-columns:minmax(0,1fr) 44px;gap:8px;align-items:end"><label class="field"><span>${i ? "Name" : "Name (you)"}</span><input class="input" data-pf="name" data-i="${i}" value="${esc(x.name)}"></label>
         <button class="x" data-rm="${i}" aria-label="Remove ${esc(x.name)}" style="width:44px;height:46px;margin-bottom:14px" ${pots.length < 3 ? "disabled" : ""}>×</button></div>
-      <div class="two"><label class="field"><span>Share (%)</span><input class="input num" data-pf="pct" data-i="${i}" inputmode="decimal" value="${x.pct}"></label>
-        <label class="field"><span>Saved already</span><input class="input num" data-pf="saved" data-i="${i}" inputmode="decimal" placeholder="0" value="${x.saved || ""}"></label></div></div>`).join("")}
+      <div class="two"><label class="field" data-pct="${i}"><span>Share (%)</span><input class="input num" data-pf="pct" data-i="${i}" inputmode="decimal" value="${x.pct}"></label>
+        <label class="field"><span>Saved already</span><input class="input num" data-pf="saved" data-i="${i}" inputmode="decimal" placeholder="0" value="${x.saved || ""}"></label></div>
+      ${i ? `<label class="field"><span>Fixed amount a month (optional)</span><input class="input num" data-pf="fixed" data-i="${i}" inputmode="decimal" placeholder="Use the share instead" value="${x.fixed || ""}"></label>` : ""}</div>`).join("")}
       <button class="btn block" id="gf-add" style="margin-bottom:14px">Add another person or account</button>`;
   };
   const paint = () => {
@@ -593,18 +663,22 @@ function mountGoalFields(sh, g, target, save){
     if (!own.silver) $$("#gf-silver").value = t > 0 ? levelGuess(t, 1.1) : "";
     if (!own.gold) $$("#gf-gold").value = t > 0 ? levelGuess(t, 1.2) : "";
     const L = levelsOf({ target:t, levels:levels() }), order = L.some((x, i) => i && x.amt <= L[i - 1].amt);
-    const have = on ? sum(pots, x => x.saved) : num($$("#gf-saved").value);
-    const total = on ? r2(sum(pots, x => x.pct)) : 100, bad = Math.abs(total - 100) > 0.05;
-    const done = pot => g ? savedIn(periodFor(Date.now()), g.id, g.pots && pot ? pot.id : null) : 0;
-    const shareNeed = (x, amt) => Math.ceil(perMonth(amt * x.pct / 100, x.saved, g && !g.pots && x !== pots[0] ? 0 : done(x), m));
-    const each = (share, saved, d) => money(Math.ceil(perMonth(share, saved, d, m)));
+    const fixedOn = on && pots.some((x, i) => i && x.fixed > 0), free = on ? pots.filter((x, i) => !i || !(x.fixed > 0)) : [];
+    if (on) box.querySelectorAll("[data-pct]").forEach(el => { const i = +el.dataset.pct; el.style.display = fixedOn && (free.length === 1 || !free.includes(pots[i])) ? "none" : ""; });
+    const total = on ? r2(sum(pots, x => x.pct)) : 100, bad = !fixedOn && Math.abs(total - 100) > 0.05;
+    const more = $$("#gf-more").checked; $$("#gf-step").style.display = more ? "" : "none";
+    const st = readStep(), stepBad = more && (!st.from ? "Pick the first payday with more to save." : !(st.extra > 0) && st.now == null ? "Fill in the extra amount, or what you'll save until then." : m && byDate(by) <= monthStart(st.from) ? "The change needs to happen before your goal date." : "");
+    const tmp = { id:g && g.id, target:t, levels:levels(), by, saved:on ? r2(sum(pots, x => x.saved)) : num($$("#gf-saved").value), pots:on ? pots : null, step:more && !stepBad ? st : null };
+    const say = (x, amt) => { const v = goalLater(tmp, x, amt); return `${money(Math.ceil(r2(goalNeeds(tmp, x, amt))))} a month${v != null ? `, then ${upR(v)}` : ""}`; };
     let h = "";
     if (bad) h = `<div class="hint bad">The shares add up to ${total}%. They need to make 100%.</div>`;
     else if (t > 0 && order) h = `<div class="hint bad">Each level needs to be higher than the one before it.</div>`;
     else if (late) h = `<div class="hint bad">Pick a goal date in the future.</div>`;
-    else if (t > 0) h = `<div class="hint">${L.map(l => `<div style="margin-bottom:6px"><b>${l.name}: ${money(l.amt)}</b>${m ? `, ${on ? money(sum(pots, (x) => shareNeed(x, l.amt))) + " a month together" : each(l.amt, have, done()) + " a month"}` : ""}${on ? pots.map(x => `<br>${esc(x.name || "No name")}: ${money(l.amt * x.pct / 100)}${m ? `, ${money(shareNeed(x, l.amt))} a month` : ""}`).join("") : ""}</div>`).join("")}${m ? "" : "Add a date to see the monthly amounts."}</div>`;
+    else if (fixedOn && !m) h = `<div class="hint bad">Add a goal date to use a fixed monthly amount.</div>`;
+    else if (stepBad) h = `<div class="hint bad">${stepBad}</div>`;
+    else if (t > 0) h = `<div class="hint">${L.map(l => `<div style="margin-bottom:6px"><b>${l.name}: ${money(l.amt)}</b>${m ? `, ${say(null, l.amt)}${on ? " together" : ""}` : ""}${on ? pots.map(x => `<br>${esc(x.name || "No name")}: ${m ? say(x, l.amt) : money(l.amt * x.pct / 100)}`).join("") : ""}</div>`).join("")}${m ? tmp.step ? `The higher amounts start in ${monthLabel(st.from)}.` : "" : "Add a date to see the monthly amounts."}</div>`;
     $$("#gf-hint").innerHTML = h;
-    save.disabled = !(t > 0) || bad || order || !!late;
+    save.disabled = !(t > 0) || bad || order || !!late || !!stepBad || (fixedOn && !m);
   };
   split.addEventListener("change", () => {
     if (split.checked && !pots){ pots = [{ id:uid(), name:"Me", saved:num($$("#gf-saved").value) }, { id:uid(), name:"My partner", saved:0 }]; even(); }
@@ -620,8 +694,13 @@ function mountGoalFields(sh, g, target, save){
   sh.addEventListener("input", paint);
   draw(); paint();
   return () => split.checked
-    ? { levels:levels(), by:$$("#gf-by").value, pots:pots.map((x, i) => ({ ...x, name:x.name.trim() || "Person " + (i + 1) })), saved:r2(sum(pots, x => x.saved)) }
-    : { levels:levels(), by:$$("#gf-by").value, pots:null, saved:num($$("#gf-saved").value) };
+    ? { step:$$("#gf-more").checked ? readStep() : null, levels:levels(), by:$$("#gf-by").value, pots:pots.map((x, i) => ({ ...x, name:x.name.trim() || "Person " + (i + 1) })), saved:r2(sum(pots, x => x.saved)) }
+    : { step:$$("#gf-more").checked ? readStep() : null, levels:levels(), by:$$("#gf-by").value, pots:null, saved:num($$("#gf-saved").value) };
+}
+function linkBill(g){
+  S.bills.forEach(b => { if (b.untilGoal === g.id){ delete b.until; delete b.untilGoal; } });
+  const b = g.step && S.bills.find(x => x.id === g.step.bill);
+  if (b){ b.until = g.step.from; b.untilGoal = g.id; }
 }
 function sheetGoal(id){
   const g = id ? S.goals.find(x => x.id === id) : null;
@@ -635,13 +714,14 @@ function sheetGoal(id){
     save.onclick = () => {
       if (!name.value.trim()) return name.focus();
       const data = { name:name.value.trim(), target:target(), ...read() };
-      if (g) Object.assign(g, data); else S.goals.push({ id:uid(), ...data });
+      const saved = g ? Object.assign(g, data) : { id:uid(), ...data }; if (!g) S.goals.push(saved);
+      linkBill(saved);
       closeSheet(); commit("Goal saved");
     };
     const del = sh.querySelector("#g-del");
     if (del) del.onclick = () => {
       if (del.dataset.sure !== "1"){ del.dataset.sure = "1"; del.textContent = "Tap again to delete"; return; }
-      S.goals = S.goals.filter(x => x.id !== g.id); S.saves = S.saves.filter(x => x.goal !== g.id); closeSheet(); commit("Goal deleted");
+      S.goals = S.goals.filter(x => x.id !== g.id); S.saves = S.saves.filter(x => x.goal !== g.id); linkBill({ id:g.id }); closeSheet(); commit("Goal deleted");
     };
   });
 }
@@ -663,7 +743,8 @@ function sheetHome(){
     const read = mountGoalFields(sh, g, target, save);
     save.onclick = () => {
       const data = { home:true, name:sh.querySelector("#h-name").value.trim() || "Our own place", parts:val(), target:target(), ...read() };
-      if (g) Object.assign(g, data); else S.goals.unshift({ id:uid(), ...data });
+      const saved = g ? Object.assign(g, data) : { id:uid(), ...data }; if (!g) S.goals.unshift(saved);
+      linkBill(saved);
       closeSheet(); commit("Goal saved");
     };
   });
@@ -800,6 +881,11 @@ function renderBudget(c){
     <div class="calc-line"><span>Spending money${st.spendPer === "week" && ml ? ` (${money(st.spendAmt)} a week)` : ""}</span><span class="num">− ${money(ml)}</span></div>
     <div class="calc-line total"><span>${free < 0 ? "Short by" : "Not planned yet"}</span><span class="num" style="${free<0?"color:var(--bad)":""}">${money(Math.abs(free))}</span></div>
     <p class="muted small" style="margin:8px 0 0">${free < 0 ? "Your plan uses more than you earn. Lower your spending money, savings or a bill." : free >= 1 ? "This money has no job yet. You could add it to your monthly savings." : "Every rand has a job."}</p>
+    ${S.goals.filter(g => goalLater(g, g.pots && g.pots[0]) != null).map(g => {
+      const v = Math.ceil(r2(goalLater(g, g.pots && g.pots[0]))), ends = S.bills.filter(b => b.until === g.step.from && !billOver(b, Date.now()));
+      const save = st.savingsTarget - Math.ceil(r2(goalNeeds(g, g.pots && g.pots[0]))) + v, f = st.income - billsTotal() + sum(ends, b => b.amount) - Math.max(0, save) - ml;
+      return st.saveAuto ? `<div class="hint" style="margin:12px 0 0"><b>From ${monthLabel(g.step.from)}</b>${ends.length ? ` ${esc(ends.map(b => b.name).join(" and "))} ends and` : ""} you save ${money(save)} a month${f < 0 ? `, which is <b>${money(-f, {whole:true})} more than you have</b>.` : `, leaving ${money(f, {whole:true})}.`}</div>` : "";
+    }).join("")}
   </section>
 
   ${c.incomes.length ? `<section class="card"><div class="section-head"><h2>Extra money in</h2><span class="num muted small">+ ${money(c.extra)}</span></div><div class="rows">
@@ -825,7 +911,7 @@ function renderBudget(c){
 
   <section class="card">
     <div class="section-head"><h2>Bills</h2><button class="link" data-act="add-bill">Add</button></div>
-    ${S.bills.length ? `<div class="rows">${S.bills.slice().sort((a,b)=>a.day-b.day).map(b => `<div class="row"><div class="main"><div class="t">${esc(b.name)}</div><div class="d">Due on the ${ordinal(b.day)}</div></div><div class="amt">${money(b.amount)}</div><button class="del" data-edit-bill="${b.id}">Edit</button></div>`).join("")}</div>`
+    ${S.bills.length ? `<div class="rows">${S.bills.slice().sort((a,b)=>a.day-b.day).map(b => `<div class="row"><div class="main"><div class="t">${esc(b.name)}</div><div class="d">Due on the ${ordinal(b.day)}${b.until ? billOver(b, Date.now()) ? " · Finished" : " · Ends " + monthLabel(b.until) : ""}</div></div><div class="amt">${money(b.amount)}</div><button class="del" data-edit-bill="${b.id}">Edit</button></div>`).join("")}</div>`
       : `<div class="empty"><strong>No bills yet</strong>Add rent, phone, subscriptions: anything that leaves your account every month.</div>`}
   </section>`;
 }
@@ -1029,7 +1115,7 @@ function balances(){
     const dt = new Date(day), date = dt.getDate(), last = new Date(dt.getFullYear(), dt.getMonth() + 1, 0).getDate();
     // scheduled paydays only; early paydays are counted below from the moment "I got paid today" was tapped
     if ((S.payOverrides || {})[payKey(dt.getFullYear(), dt.getMonth())] == null && new Date(dt.getFullYear(), dt.getMonth(), paydayNum()).getTime() === day){ bank += S.settings.income - savAt(day); sav += savAt(day); auto += savAt(day); changes++; }
-    S.bills.forEach(bl => { if (Math.min(last, bl.day | 0 || 1) === date){ bank -= bl.amount; changes++; } });
+    S.bills.forEach(bl => { if (Math.min(last, bl.day | 0 || 1) === date && !billOver(bl, day)){ bank -= bl.amount; changes++; } });
   }
   Object.keys(S.payOverrides || {}).forEach(k => {
     const tap = (S.payTaps || {})[k] ?? S.payOverrides[k];
@@ -1101,7 +1187,7 @@ function upcomingBills(n){
     let due = new Date(now.getFullYear(), now.getMonth(), day).getTime();
     if (due < today) due = new Date(now.getFullYear(), now.getMonth() + 1, day).getTime();
     const inDays = daysBetween(today, due);
-    if (inDays <= n) out.push({ ...b, inDays });
+    if (inDays <= n && !billOver(b, due)) out.push({ ...b, inDays });
   });
   return out.sort((a,b) => a.inDays - b.inDays);
 }
