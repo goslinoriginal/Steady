@@ -460,7 +460,7 @@ function removeSaving(id){
   }
   S.saves = S.saves.filter(x => x.id !== id); S.tx = S.tx.filter(x => x.id !== id);
 }
-function goalBody(g){
+function goalBody(g, full){
   const L = levelsOf(g), aim = aimOf(g), top = Math.max(1, L.length ? L[L.length - 1].amt : 1), left = Math.max(0, aim.amt - g.saved);
   const pct = Math.min(100, g.saved / top * 100);
   const p = periodFor(Date.now()), late = g.by && byDate(g.by) <= Date.now();
@@ -468,6 +468,11 @@ function goalBody(g){
     const need = Math.ceil(goalNeeds(g, pot)), done = savedIn(p, g.id, pot && pot.id);
     if (potTarget(g, pot) - (pot ? pot.saved : g.saved) <= 0) return left > 0 ? "Share done for " + aim.name : "Done";
     return g.by && !late && left > 0 ? `<b>${money(need)}</b> a month${done ? `, ${done >= need ? "done for this month" : money(done) + " saved so far this month"}` : ""}` : "";
+  };
+  // one person's part of every level, with what they'd save each month to reach it
+  const shareLevels = x => {
+    const done = savedIn(p, g.id, x.id);
+    return `<div class="levels" style="margin-top:8px">${L.map(l => { const amt = potTarget(g, x, l.amt), got = x.saved >= amt - 0.005; return `<div class="lv ${got ? "got" : ""}"><i class="medal ${l.k}" aria-hidden="true">${got ? "✓" : ""}</i><span>${l.name}</span><span class="num">${money(amt)}</span><span class="small">${got ? "Share saved" : g.by && !late ? money(Math.ceil(goalNeeds(g, x, l.amt))) + " a month" : ""}</span></div>`; }).join("")}</div>${done ? `<div class="small" style="margin-top:4px">${money(done)} saved so far this month</div>` : ""}`;
   };
   const when = left <= 0 ? `<b>You reached ${aim.name}, your top level.</b>` : `${money(left)} to go for ${aim.name}${g.by ? late ? `. The goal date, ${dateName(g.by)}, has passed.` : ` by ${dateName(g.by)}` : ". Add a goal date to see what to save each month."}`;
   return `<div><span class="num" style="font-size:1.7rem;font-weight:700">${money(g.saved)}</span> <span class="small">of ${money(aim.amt)}</span></div>
@@ -478,7 +483,7 @@ function goalBody(g){
     ${g.pots ? `<div style="margin-top:12px">${g.pots.map(x => `<div style="padding:10px 0;border-top:1px solid color-mix(in srgb,currentColor 22%,transparent)">
       <div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap"><b style="overflow-wrap:anywhere">${esc(x.name)}</b><span class="num small">${money(x.saved)} of ${money(potTarget(g, x))}</span></div>
       <div class="bar"><b style="width:${potTarget(g, x) > 0 ? Math.min(100, x.saved / potTarget(g, x) * 100) : 0}%"></b></div>
-      ${month(x) ? `<div class="small" style="margin-top:5px">${month(x)}</div>` : ""}</div>`).join("")}</div>` : ""}`;
+      ${full && L.length > 1 ? shareLevels(x) : month(x) ? `<div class="small" style="margin-top:5px">${month(x)}</div>` : ""}</div>`).join("")}</div>` : ""}`;
 }
 function homeCard(full){
   const g = homeGoal();
@@ -488,7 +493,7 @@ function homeCard(full){
   const parts = HOME_PARTS.filter(([k]) => g.parts && g.parts[k] > 0);
   return `<section class="card place">
     <div class="section-head" style="margin-bottom:4px"><h2>${esc(g.name)}</h2><button class="link" data-act="home">Edit</button></div>
-    ${goalBody(g)}
+    ${goalBody(g, full)}
     <button class="btn block" data-fund="${g.id}" style="margin-top:14px">Add savings</button>
     ${full && parts.length ? `<div style="margin-top:14px">${parts.map(([k, l]) => `<div class="calc-line"><span>${l}</span><span class="num">${money(g.parts[k])}</span></div>`).join("")}</div>` : ""}
   </section>`;
@@ -503,7 +508,7 @@ function renderGoals(c){
     ${others.length ? "" : `<p class="muted small" style="margin:8px 0 0">Nothing else yet. That keeps every saved rand going to your place.</p>`}
   </section>
   ${others.map(g => `<section class="card"><div class="section-head" style="margin-bottom:4px"><h2>${esc(g.name)}</h2><button class="link" data-edit-goal="${g.id}">Edit</button></div>
-      ${goalBody(g)}<button class="btn primary block" data-fund="${g.id}" style="margin-top:14px">Add savings</button></section>`).join("")}
+      ${goalBody(g, true)}<button class="btn primary block" data-fund="${g.id}" style="margin-top:14px">Add savings</button></section>`).join("")}
   ${log.length ? `<section class="card"><div class="section-head"><h2>Money saved</h2><span class="muted small num">${money(savedIn(c.p))} since payday</span></div><div class="rows">
     ${log.map(s => `<div class="row"><span class="dot goal"></span><div class="main"><div class="t">${esc(name(s))}</div><div class="d">${fmtDay(s.ts)}</div></div><div class="amt">${money(s.amt)}</div><button class="del" data-del-save="${s.id}">Delete</button></div>`).join("")}</div></section>` : ""}`;
 }
@@ -544,12 +549,13 @@ function mountGoalFields(sh, g, target, save){
     const have = on ? sum(pots, x => x.saved) : num($$("#gf-saved").value);
     const total = on ? r2(sum(pots, x => x.pct)) : 100, bad = Math.abs(total - 100) > 0.05;
     const done = pot => g ? savedIn(periodFor(Date.now()), g.id, g.pots && pot ? pot.id : null) : 0;
+    const shareNeed = (x, amt) => { const share = amt * x.pct / 100, d = g && !g.pots && x !== pots[0] ? 0 : done(x); return Math.ceil(Math.max(0, share - x.saved + (x.saved < share ? Math.min(d, x.saved) : 0)) / m); };
     const each = (share, saved, d) => money(Math.ceil(Math.max(0, share - saved + (saved < share ? Math.min(d, saved) : 0)) / m));
     let h = "";
     if (bad) h = `<div class="hint bad">The shares add up to ${total}%. They need to make 100%.</div>`;
     else if (t > 0 && order) h = `<div class="hint bad">Each level needs to be higher than the one before it.</div>`;
     else if (late) h = `<div class="hint bad">Pick a goal date in the future.</div>`;
-    else if (t > 0) h = `<div class="hint"><b>Bronze: ${money(t)}</b>${on ? pots.map((x, i) => `<br>${esc(x.name || "No name")}: ${money(t * x.pct / 100)}${m ? `, <b>${each(t * x.pct / 100, x.saved, g && !g.pots && i ? 0 : done(x))} a month</b>` : ""}`).join("") : m ? `<br><b>${each(t, num($$("#gf-saved").value), done())} a month</b>` : ""}${m ? L.slice(1).map(x => `<br><b>${x.name}: ${money(x.amt)}</b>, ${each(x.amt, have, done())} a month${on ? " together" : ""}`).join("") : "<br>Add a date to see the monthly amount."}</div>`;
+    else if (t > 0) h = `<div class="hint">${L.map(l => `<div style="margin-bottom:6px"><b>${l.name}: ${money(l.amt)}</b>${m ? `, ${on ? money(sum(pots, (x) => shareNeed(x, l.amt))) + " a month together" : each(l.amt, have, done()) + " a month"}` : ""}${on ? pots.map(x => `<br>${esc(x.name || "No name")}: ${money(l.amt * x.pct / 100)}${m ? `, ${money(shareNeed(x, l.amt))} a month` : ""}`).join("") : ""}</div>`).join("")}${m ? "" : "Add a date to see the monthly amounts."}</div>`;
     $$("#gf-hint").innerHTML = h;
     save.disabled = !(t > 0) || bad || order || !!late;
   };
