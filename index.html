@@ -125,6 +125,12 @@ h2{font-size:1.15rem;font-weight:700}
 .medal{width:22px;height:22px;border-radius:50%;display:grid;place-items:center;font-style:normal;font-size:13px;font-weight:700;color:#1b1b1b;border:3px solid;background:transparent}
 .medal.bronze{border-color:#C98547}.medal.silver{border-color:#B9C4CC}.medal.gold{border-color:#E9BC35}
 .got .medal.bronze,.lv-edit .bronze{background:#C98547}.got .medal.silver,.lv-edit .silver{background:#B9C4CC}.got .medal.gold,.lv-edit .gold{background:#E9BC35}
+.aims{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.aims button{display:flex;align-items:center;justify-content:center;gap:6px;min-height:46px;padding:6px 4px;border-radius:12px;border:1.5px solid color-mix(in srgb,currentColor 35%,transparent);background:transparent;color:inherit;font-size:14px;font-weight:600}
+.aims .medal{width:16px;height:16px;flex:none}
+.aims button[aria-pressed="true"]{background:var(--ink);color:var(--surface);border-color:transparent}
+.place .aims button[aria-pressed="true"]{background:var(--accent-ink);color:var(--accent)}
+.aims [aria-pressed="true"] .bronze{background:#C98547}.aims [aria-pressed="true"] .silver{background:#B9C4CC}.aims [aria-pressed="true"] .gold{background:#E9BC35}
 .lv-tick{position:absolute;top:0;bottom:0;width:2px;background:var(--ink);opacity:.55}.place .lv-tick{background:var(--accent-ink)}
 .lv-edit{display:grid;grid-template-columns:22px 64px minmax(0,1fr);gap:10px;align-items:center;min-height:46px;margin-bottom:8px}
 .del{background:none;border:0;color:var(--muted);font-size:12px;padding:6px;border-radius:8px}
@@ -212,6 +218,7 @@ textarea.input{min-height:110px;font-family:var(--mono);font-size:12px}
 .chart .allow{fill:none;stroke:var(--ink);stroke-width:1.5;stroke-dasharray:3 3;opacity:.6}
 
 .calc-line{display:flex;justify-content:space-between;gap:10px;padding:6px 0;font-size:14.5px}
+.calc-line .num{white-space:nowrap}
 .calc-line.total{border-top:1.5px solid var(--ink);margin-top:4px;padding-top:10px;font-weight:700}
 
 .banner{display:flex;gap:10px;align-items:center;justify-content:space-between;padding:10px 12px;border-radius:14px;background:var(--warn-soft);color:var(--warn);font-size:13.5px;flex-wrap:wrap}
@@ -312,6 +319,7 @@ function loadLocal(){ try { const raw = localStorage.getItem(LS); return raw ? m
 function saveLocal(){ try { localStorage.setItem(LS, JSON.stringify(S)); } catch {} }
 
 function commit(msg){
+  syncSavings();
   S.updatedAt = Date.now();
   saveLocal();
   queueRemote();
@@ -431,7 +439,8 @@ function levelsOf(g){
   const L = g.levels || {}, silver = L.silver ?? levelGuess(g.target, 1.1), gold = L.gold ?? levelGuess(g.target, 1.2);
   return [["bronze","Bronze",g.target],["silver","Silver",silver],["gold","Gold",gold]].filter(x => x[2] > 0).map(([k, name, amt]) => ({ k, name, amt }));
 }
-const aimOf = g => { const L = levelsOf(g); return L.find(x => g.saved < x.amt) || L[L.length - 1] || { k:"bronze", name:"Bronze", amt:0 }; };
+// the level the person chose, or else the next one they haven't reached
+const aimOf = g => { const L = levelsOf(g); return L.find(x => x.k === g.aim) || L.find(x => g.saved < x.amt) || L[L.length - 1] || { k:"bronze", name:"Bronze", amt:0 }; };
 const goalDone = g => g.saved >= aimOf(g).amt;
 const potTarget = (g, pot, amt = aimOf(g).amt) => pot ? amt * pot.pct / 100 : amt;
 let crossed = "";
@@ -441,6 +450,8 @@ function goalNeeds(g, pot, amt){
   const saved = pot ? pot.saved : g.saved, done = savedIn(periodFor(Date.now()), g.id, pot && pot.id);
   return Math.max(0, potTarget(g, pot, amt) - saved + done) / monthsTo(g.by);
 }
+// once a level is chosen, the monthly savings in the budget follow the goals until the person types their own amount
+function syncSavings(){ if (!S.settings.saveAuto) return; const n = myNeed(); if (n > 0) S.settings.savingsTarget = n; }
 const myNeed = () => Math.ceil(sum(S.goals, g => goalNeeds(g, g.pots && g.pots[0])));
 function addSaving(g, amt, fromSpending, ts = Date.now(), potId){
   const id = uid(), pot = g.pots && (g.pots.find(x => x.id === potId) || g.pots[0]);
@@ -474,11 +485,12 @@ function goalBody(g, full){
     const done = savedIn(p, g.id, x.id);
     return `<div class="levels" style="margin-top:8px">${L.map(l => { const amt = potTarget(g, x, l.amt), got = x.saved >= amt - 0.005; return `<div class="lv ${got ? "got" : ""}"><i class="medal ${l.k}" aria-hidden="true">${got ? "✓" : ""}</i><span>${l.name}</span><span class="num">${money(amt)}</span><span class="small">${got ? "Share saved" : g.by && !late ? money(Math.ceil(goalNeeds(g, x, l.amt))) + " a month" : ""}</span></div>`; }).join("")}</div>${done ? `<div class="small" style="margin-top:4px">${money(done)} saved so far this month</div>` : ""}`;
   };
-  const when = left <= 0 ? `<b>You reached ${aim.name}, your top level.</b>` : `${money(left)} to go for ${aim.name}${g.by ? late ? `. The goal date, ${dateName(g.by)}, has passed.` : ` by ${dateName(g.by)}` : ". Add a goal date to see what to save each month."}`;
+  const when = left <= 0 ? aim.k === L[L.length - 1].k ? `<b>You reached ${aim.name}, your top level.</b>` : `<b>You reached ${aim.name}, the level you were aiming for.</b> Pick a higher one to keep going.` : `${money(left)} to go for ${aim.name}${g.by ? late ? `. The goal date, ${dateName(g.by)}, has passed.` : ` by ${dateName(g.by)}` : ". Add a goal date to see what to save each month."}`;
   return `<div><span class="num" style="font-size:1.7rem;font-weight:700">${money(g.saved)}</span> <span class="small">of ${money(aim.amt)}</span></div>
     <div class="bar" style="height:12px"><b style="width:${pct}%"></b>${L.slice(0, -1).map(x => `<span class="lv-tick" style="left:${(x.amt / top * 100).toFixed(1)}%"></span>`).join("")}</div>
     <p class="small" style="margin:8px 0 0">${when}</p>
     ${left > 0 && g.by && !late ? `<p style="margin:4px 0 0">${g.pots ? `Save <b>${money(sum(g.pots, x => Math.ceil(goalNeeds(g, x))))}</b> a month together` : "Save " + month()}</p>` : ""}
+    ${full && L.length > 1 ? `<div style="margin-top:14px"><div class="small" style="font-weight:600;margin-bottom:6px">I'm aiming for</div><div class="aims">${L.map(x => `<button data-aim="${x.k}" data-goal-id="${g.id}" aria-pressed="${aim.k === x.k}"><i class="medal ${x.k}" aria-hidden="true"></i>${x.name}</button>`).join("")}</div></div>` : ""}
     ${L.length > 1 ? `<div class="levels">${L.map(x => { const got = g.saved >= x.amt; return `<div class="lv ${got ? "got" : ""}"><i class="medal ${x.k}" aria-hidden="true">${got ? "✓" : ""}</i><b>${x.name}</b><span class="num">${money(x.amt)}</span><span class="small">${got ? "Reached" : g.by && !late ? money(Math.ceil(goalNeeds(g, null, x.amt))) + " a month" : ""}</span></div>`; }).join("")}</div>` : ""}
     ${g.pots ? `<div style="margin-top:12px">${g.pots.map(x => `<div style="padding:10px 0;border-top:1px solid color-mix(in srgb,currentColor 22%,transparent)">
       <div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap"><b style="overflow-wrap:anywhere">${esc(x.name)}</b><span class="num small">${money(x.saved)} of ${money(potTarget(g, x))}</span></div>
@@ -502,7 +514,7 @@ function renderGoals(c){
   const others = S.goals.filter(g => !g.home), log = S.saves.slice().sort((a,b) => b.ts - a.ts).slice(0, 10), need = myNeed();
   const name = s => { const g = S.goals.find(x => x.id === s.goal); if (!g) return "A goal"; const pot = g.pots && g.pots.find(x => x.id === potOf(s)); return g.name + (pot ? ": " + pot.name : ""); };
   return `${homeCard(true)}
-  ${need > S.settings.savingsTarget ? `<section class="card"><p style="margin:0 0 10px">Your own share of your goals comes to <b>${money(need)}</b> a month. Your budget sets aside ${money(S.settings.savingsTarget)}.</p><button class="btn block" data-act="match-saving">Set aside ${money(need)} instead</button></section>` : ""}
+  ${!S.settings.saveAuto && need > S.settings.savingsTarget ? `<section class="card"><p style="margin:0 0 10px">Your own share of your goals comes to <b>${money(need)}</b> a month. Your budget sets aside ${money(S.settings.savingsTarget)}.</p><button class="btn block" data-act="match-saving">Set aside ${money(need)} instead</button></section>` : ""}
   <section class="card">
     <div class="section-head" style="margin:0"><h2>Other goals</h2><button class="link" data-act="add-goal">Add goal</button></div>
     ${others.length ? "" : `<p class="muted small" style="margin:8px 0 0">Nothing else yet. That keeps every saved rand going to your place.</p>`}
@@ -746,6 +758,7 @@ function renderBudget(c){
     <div class="calc-line"><span>Monthly income</span><span class="num">${money(st.income)}</span></div>
     <div class="calc-line"><span>Bills and subscriptions</span><span class="num">− ${money(billsTotal())}</span></div>
     <div class="calc-line"><span>Saving each month</span><span class="num">− ${money(st.savingsTarget)}</span></div>
+    ${st.saveAuto ? S.goals.map(g => ({ g, n:Math.ceil(goalNeeds(g, g.pots && g.pots[0])) })).filter(x => x.n > 0).map(x => `<div class="muted small" style="margin:-2px 0 6px;padding-left:12px">${esc(x.g.name)}, ${aimOf(x.g).name}${x.g.pots ? " (your share)" : ""}: <span class="num">${money(x.n)}</span></div>`).join("") : ""}
     <div class="calc-line"><span>Spending money${st.spendPer === "week" && ml ? ` (${money(st.spendAmt)} a week)` : ""}</span><span class="num">− ${money(ml)}</span></div>
     <div class="calc-line total"><span>${free < 0 ? "Short by" : "Not planned yet"}</span><span class="num" style="${free<0?"color:var(--bad)":""}">${money(Math.abs(free))}</span></div>
     <p class="muted small" style="margin:8px 0 0">${free < 0 ? "Your plan uses more than you earn. Lower your spending money, savings or a bill." : free >= 1 ? "This money has no job yet. You could add it to your monthly savings." : "Every rand has a job."}</p>
@@ -965,6 +978,7 @@ const ICONS = {
 const ico = (k, s = 20) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${ICONS[k]}</svg>`;
 
 function render(){
+  syncSavings();
   const view = $("#view");
   if (!S.setupDone){
     $("#nav").hidden = true; $("#settingsBtn").hidden = true;
@@ -1212,7 +1226,7 @@ document.addEventListener("keydown", e => { if (e.key === "Escape") closeSheet()
 function toast(msg){
   const old = $(".toast"); if (old) old.remove();
   const t = document.createElement("div"); t.className = "toast"; t.setAttribute("role","status"); t.textContent = msg;
-  document.body.appendChild(t); setTimeout(() => t.remove(), 2600);
+  document.body.appendChild(t); setTimeout(() => t.remove(), Math.max(2600, String(msg).length * 55));
 }
 
 function sheetAdd(prefill = {}){
@@ -1505,7 +1519,8 @@ function sheetSettings(){
     sh.querySelector("#s-save-btn").onclick = () => {
       st.income = num(sh.querySelector("#s-income").value);
       st.payday = Math.min(28, Math.max(1, num(sh.querySelector("#s-payday").value) || 1));
-      st.savingsTarget = num(sh.querySelector("#s-save").value);
+      const sv = num(sh.querySelector("#s-save").value);
+      if (sv !== st.savingsTarget){ st.savingsTarget = sv; st.saveAuto = false; } // typing an amount takes over from the goals
       st.hourly = num(sh.querySelector("#s-hourly").value);
       st.threshold = num(sh.querySelector("#s-thr").value);
       st.waitHours = +sh.querySelector("#s-wait").value;
@@ -1585,8 +1600,16 @@ document.addEventListener("click", e => {
   }
   if (d.act === "settings") return sheetSettings();
   if (d.act === "spend") return sheetSpend();
+  if (d.aim){
+    const g = S.goals.find(x => x.id === d.goalId), name = t.textContent.trim(); g.aim = d.aim;
+    if (goalDone(g)) return commit("Aiming for " + name + ". You've already reached it.");
+    if (!g.by) return commit("Aiming for " + name + ". Add a goal date to get a monthly amount.");
+    S.settings.saveAuto = true; syncSavings();
+    const short = monthLimit() - basePool();
+    return commit("Aiming for " + name + ". Your budget now saves " + money(S.settings.savingsTarget) + " a month" + (short > 0 ? ", which is " + money(Math.ceil(short)) + " more than you have. Check your Budget tab." : "."));
+  }
   if (d.act === "home") return sheetHome();
-  if (d.act === "match-saving"){ S.settings.savingsTarget = myNeed(); return commit("Monthly savings updated"); }
+  if (d.act === "match-saving"){ S.settings.saveAuto = true; S.settings.savingsTarget = myNeed(); return commit("Monthly savings updated"); }
   if (d.act === "older" || d.act === "newer"){ back = Math.max(0, back + (d.act === "older" ? 1 : -1)); render(); return; }
   if (d.showCat){ const p = periodBack(tab === "insights" ? back : 0); return sheetList(catName(d.showCat), spendTx(p).filter(x => x.cat === d.showCat)); }
   if (d.showShop){ const l = spendTx(periodBack(back)).filter(x => shopKey(x) === d.showShop); return sheetList(l[0].note.replace(/ refund$/, ""), l); }
