@@ -1,12 +1,12 @@
 # Steady
 
-A budgeting app that works out how much is safe to spend today, with a wait list for impulse buys. It installs on your phone like a normal app and works offline. Your data stays on your phone.
+A budgeting app that shows what's left of your weekly or monthly spending money and where it goes. It imports Capitec CSV statements, tracks savings goals with dates, shares and bronze, silver and gold levels, and has a wait list for impulse buys. It installs on your phone like a normal app and works offline. Your data stays on your phone.
 
 ## Put it online (one time, free)
 
 1. Create a free account at github.com.
 2. Create a new **public** repository, for example `steady`.
-3. Upload these files to it: `index.html`, `manifest.webmanifest`, `sw.js`, `.nojekyll` and the `icons` folder.
+3. Upload these files to it: `index.html`, `import.js`, `manifest.webmanifest`, `sw.js`, `.nojekyll` and the `icons` folder.
 4. In the repository go to **Settings → Pages**. Under "Branch" choose `main` and `/ (root)`, then click **Save**.
 5. About a minute later the app is live at `https://YOUR-USERNAME.github.io/steady/`.
 

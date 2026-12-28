@@ -1,7 +1,7 @@
 {
   "name": "Steady",
   "short_name": "Steady",
-  "description": "Know what's safe to spend today.",
+  "description": "See what's left of your spending money, where it goes and how your savings grow.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
