@@ -122,7 +122,7 @@ function read(text, S) {
     let grp = byKey[gk];
     if (!grp) {
       const rule = rules[gk], gs = guess(S, bankCat, parent);
-      const known = rule && (rule.act !== "log" || S.categories.some(c => c.id === rule.cat));
+      const known = rule && (rule.act.startsWith("debt:") ? (S.debts || []).some(d => "debt:" + d.id === rule.act) : rule.act !== "log" || S.categories.some(c => c.id === rule.cat));
       grp = byKey[gk] = { gk, name, items: [], refundOnly: true, act: bill ? "bill" : "log", cat: gs.cat, kind: gs.kind, sure: bill || gs.sure };
       if (known) Object.assign(grp, { act: rule.act, cat: rule.cat || gs.cat, kind: rule.kind || gs.kind, sure: true, ruled: true });
       out.groups.push(grp);
@@ -144,6 +144,13 @@ function apply(S, res, uid) {
   res.keys.forEach(k => { S.imp[k] = batch; });
   res.groups.forEach(g => {
     S.rules[g.gk] = { act: g.act, cat: g.cat, kind: g.kind };
+    if (g.act.startsWith("debt:")) {                         // payments towards a debt; skip ones already logged by hand
+      const d = (S.debts || []).find(x => "debt:" + x.id === g.act);
+      if (d) g.items.filter(i => i.amt > 0).forEach(i => {
+        if (!d.log.some(x => !x.imp && Math.abs(x.amt + i.amt) <= 1 && Math.abs(x.ts - i.ts) <= 5 * DAY)) d.log.push({ id: uid(), amt: -i.amt, ts: i.ts, note: "From bank statement", imp: batch });
+      });
+      return;
+    }
     if (g.act !== "log") return;
     g.items.forEach(i => { S.tx.push({ id: uid(), amt: i.amt, cat: g.cat, kind: g.kind, note: g.name + (i.amt < 0 ? " refund" : ""), ts: i.ts, imp: batch }); n++; });
   });
@@ -155,6 +162,7 @@ function apply(S, res, uid) {
 function undo(S) {
   const L = S.lastImport; if (!L || !L.id) return;
   S.tx = S.tx.filter(t => t.imp !== L.id);
+  (S.debts || []).forEach(d => { d.log = d.log.filter(x => x.imp !== L.id); });
   Object.keys(S.imp || {}).forEach(k => { if (S.imp[k] === L.id) delete S.imp[k]; });
   S.lastImport = L.prev ? { id: "", n: 0, upto: L.prev, prev: 0 } : null;
 }
@@ -207,6 +215,7 @@ function review(x, res) {
         <select class="input" data-g="${i}" aria-label="Category for ${e(g.name)}">
           ${S.categories.map(c => `<option value="${c.id}" ${g.act === "log" && g.cat === c.id ? "selected" : ""}>${e(c.name)}</option>`).join("")}
           <option value="#bill" ${g.act === "bill" ? "selected" : ""}>Bill, already set aside</option>
+          ${(S.debts || []).map(d => `<option value="#debt:${d.id}" ${g.act === "debt:" + d.id ? "selected" : ""}>Payment on ${e(d.name)}</option>`).join("")}
           <option value="#skip" ${g.act === "skip" ? "selected" : ""}>Don't count this</option></select>
         <button class="btn" style="min-height:46px;padding:8px" data-k="${i}"></button></div></div>`;
   };
