@@ -929,6 +929,11 @@ function calc(){
     noSpend, savedByWaiting:sum(skipped, x => x.amt), skippedCount:skipped.length,
     daysLeft, daysTotal, elapsed:(daysTotal - daysLeft) / daysTotal, today };
 }
+function dupesCard(){
+  const I = window.SteadyImport, list = I && I.dupes && S.lastImport ? I.dupes(S) : []; if (!list.length) return "";
+  return `<section class="card" style="border-color:var(--warn)"><h2>${list.length} payment${list.length===1?" was":"s were"} imported twice</h2>
+    <p class="muted small" style="margin:4px 0 12px">That's ${money(sum(list, x => x.amt))} counted double.</p><button class="btn primary block" data-act="dupes">Check and remove</button></section>`;
+}
 function sweepCard(c){
   const g = homeGoal(), st = S.settings; if (!g || !c.limit || !st.spendSince) return "";
   const w = windowFor(c.w.start - 1);
@@ -977,6 +982,7 @@ function renderToday(c){
     <button class="btn ghost" data-act="income" style="grid-column:1/-1;min-height:44px">${ico("plus",16)} Money in: gift, sale, side job</button>
   </div>
 
+  ${dupesCard()}
   ${sweepCard(c)}
   ${homeCard(false)}
   ${moneyCard()}
@@ -1065,6 +1071,7 @@ function regulars(){
     return months.size >= 2 && g.items.length === months.size && same && Date.now() - last.ts < 45 * DAY ? { ...g, amt:last.amt } : null;
   }).filter(Boolean).sort((a,b) => b.amt - a.amt);
 }
+const importTools = { state:() => S, openSheet, closeSheet:() => closeSheet(), commit:m => commit(m), money, esc, uid, periodFor };
 let back = 0, query = "";
 function periodBack(n){ let p = periodFor(Date.now()); while (n-- > 0) p = periodFor(addDays(p.start, -1)); return p; }
 const shortDay = t => new Date(t).toLocaleDateString("en-ZA", { day:"numeric", month:"short" });
@@ -1938,8 +1945,9 @@ document.addEventListener("click", e => {
   }
   if (d.act === "import"){
     if (!window.SteadyImport){ toast("The importer didn't load. Connect to the internet, then reopen Steady."); return; }
-    return window.SteadyImport.open({ state:() => S, openSheet, closeSheet, commit, money, esc, uid, periodFor });
+    return window.SteadyImport.open(importTools);
   }
+  if (d.act === "dupes") return window.SteadyImport.openDupes(importTools);
   if (d.editTx) return sheetEditTx(d.editTx);
   if (d.act === "add-cat") return sheetCat();
   if (d.act === "add-bill") return sheetBill();

@@ -1,5 +1,5 @@
 // Bump VERSION whenever you change the app so phones pick up the new files.
-const VERSION = "steady-v10";
+const VERSION = "steady-v11";
 const SHELL = ["./", "./index.html", "./import.js", "./manifest.webmanifest", "./icons/icon-192.png", "./icons/icon-512.png", "./icons/apple-touch-icon.png"];
 
 self.addEventListener("install", e => {
